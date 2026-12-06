@@ -1,11 +1,16 @@
 package com.jme3.nativebootstrap.loader;
 
 import com.jme3.nativebootstrap.os.OperatingSystems;
+import com.jme3.nativebootstrap.common.OperatingSystem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import com.jme3.nativebootstrap.directories.DirectoryCandidate;
 import com.jme3.nativebootstrap.directories.NativeDirectories;
 import java.io.BufferedReader;
+import java.io.File;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -139,6 +144,65 @@ class NativeLoaderIntegrationTest {
     }
 
     @Test
+    void loadsRealJniBesideTheExecutableJarAsALastResort() throws Exception {
+        Path app = Files.createDirectory(root.resolve("portable game"));
+        Path jar = app.resolve("test launcher.jar");
+        writeProbeJar(jar);
+        // A file at the application prefix also blocks an otherwise usable Linux shared-memory base.
+        Path shm = Paths.get("/dev/shm");
+        Path blockerBase = OperatingSystems.detect() == OperatingSystem.LINUX && Files.isDirectory(shm)
+                && Files.isWritable(shm) ? shm : root;
+        Path blocker = Files.createTempFile(blockerBase, ".portable-", ".test");
+        try {
+            String prefix = blocker.getFileName().toString();
+            Path expected = app.resolve(".tmp").resolve(prefix).resolve("jni-test");
+            ProcessBuilder builder = new ProcessBuilder(javaExecutable(), "-Dnatives.tempDir=" + jar,
+                    "-Dnatives.cacheDir=" + jar, "-Dnatives.userHome=" + jar, "-Dnatives.namespace=" + prefix,
+                    "-Dnatives.withOsLibraries=false", "-Dprobe.expectedRoot=" + expected, "-jar",
+                    root.relativize(jar).toString(), root.toString(), "portable");
+            builder.environment().remove("XDG_RUNTIME_DIR");
+            runProbe(builder.directory(root.toFile()), root.resolve("smoke.log"));
+            assertFalse(Files.exists(root.resolve(".tmp")));
+        } finally {
+            Files.delete(blocker);
+        }
+    }
+
+    @Test
+    void loadsRealJniWhenOnlyTheExecutableDirectoryIsWritable() throws Exception {
+        assumeTrue("true".equals(System.getenv("NATIVE_BOOTSTRAP_TEST_BUBBLEWRAP")));
+        Path app = Files.createTempDirectory(root, "app");
+        writeProbeJar(app.resolve("game.jar"));
+        ProcessBuilder builder = new ProcessBuilder("bwrap", "--unshare-user", "--unshare-pid",
+                "--die-with-parent", "--proc", "/proc", "--remount-ro", "/proc", "--ro-bind", "/usr", "/usr",
+                "--ro-bind", "/etc", "/etc", "--ro-bind", "/dev", "/dev", "--ro-bind", "/home", "/home",
+                "--ro-bind", "/tmp", "/tmp", "--ro-bind-try", "/var", "/var", "--ro-bind-try", "/opt", "/opt",
+                "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64",
+                "/lib64", "--dir", "/player/.cache", "--dir", "/runtime", "--setenv", "XDG_CACHE_HOME",
+                "/player/.cache", "--setenv", "XDG_RUNTIME_DIR", "/runtime", "--bind", app.toString(), "/app",
+                "--remount-ro", "/", "--chdir", "/", "--", javaExecutable(), "-Duser.home=/player",
+                "-Djava.io.tmpdir=/tmp", "-Dnatives.withOsLibraries=false",
+                "-Dprobe.expectedRoot=/app/.tmp/.jme3/jni-test", "-jar", "/app/game.jar", "/app",
+                "read-only");
+        runProbe(builder, root.resolve("smoke.log"));
+        assertTrue(Files.isDirectory(app.resolve(".tmp/.jme3/jni-test")));
+    }
+
+    private static void writeProbeJar(Path jar) throws Exception {
+        Manifest manifest = new Manifest();
+        Attributes attributes = manifest.getMainAttributes();
+        attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.put(Attributes.Name.MAIN_CLASS, Probe.class.getName());
+        List<String> classPath = new java.util.ArrayList<>();
+        for (String entry : System.getProperty("test.classpath").split(File.pathSeparator))
+            classPath.add(new File(entry).toURI().toASCIIString());
+        attributes.put(Attributes.Name.CLASS_PATH, String.join(" ", classPath));
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            // The manifest references the existing probe and native test resource.
+        }
+    }
+
+    @Test
     void loadsRealJniInLinuxUserNamespaceWithUnmappedOwners() throws Exception {
         assumeTrue("true".equals(System.getenv("NATIVE_BOOTSTRAP_TEST_BUBBLEWRAP")));
         Path hostTmp = Paths.get("/tmp");
@@ -168,17 +232,22 @@ class NativeLoaderIntegrationTest {
 
     private void runProbe(Path extraction, String mode, String[] options, List<String> prefix)
             throws Exception {
-        Path log = extraction.resolve("smoke.log");
-        String executable = OperatingSystems
-                .detect() == com.jme3.nativebootstrap.common.OperatingSystem.WINDOWS ? "java.exe" : "java";
         List<String> command = new java.util.ArrayList<>(prefix);
-        command.add(Paths.get(System.getProperty("java.home"), "bin", executable).toString());
+        command.add(javaExecutable());
         if (options != null) command.addAll(Arrays.asList(options));
         command.addAll(Arrays.asList("-cp", System.getProperty("test.classpath"), Probe.class.getName(),
                 extraction.toString()));
         if (mode != null) command.add(mode);
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile())
-                .start();
+        runProbe(new ProcessBuilder(command), extraction.resolve("smoke.log"));
+    }
+
+    private static String javaExecutable() {
+        String executable = OperatingSystems.detect() == OperatingSystem.WINDOWS ? "java.exe" : "java";
+        return Paths.get(System.getProperty("java.home"), "bin", executable).toString();
+    }
+
+    private static void runProbe(ProcessBuilder builder, Path log) throws Exception {
+        Process process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Native smoke process timed out");
             String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
@@ -191,6 +260,7 @@ class NativeLoaderIntegrationTest {
 
     public static class Probe {
         public static void main(String[] args) throws Exception {
+            if (args.length > 1 && args[1].equals("read-only")) verifyReadOnlySandbox();
             if (args.length > 1 && args[1].equals("linux-namespace")) verifyUnmappedRoots();
             if (args.length > 1 && args[1].equals("without-helpers")) {
                 System.setSecurityManager(new SecurityManager() {
@@ -319,6 +389,22 @@ class NativeLoaderIntegrationTest {
                     && Files.exists(Paths.get("/runtime/missing")))
                 throw new AssertionError("A missing runtime directory was created");
             System.out.println("NATIVE_OK " + answer());
+        }
+
+        private static void verifyReadOnlySandbox() throws Exception {
+            List<String> writableMounts = new java.util.ArrayList<>();
+            for (String line : Files.readAllLines(Paths.get("/proc/self/mountinfo"))) {
+                String[] fields = line.split(" ", 7);
+                if (Arrays.asList(fields[5].split(",")).contains("rw")) writableMounts.add(fields[4]);
+            }
+            assertEquals(Collections.singletonList("/app"), writableMounts);
+            for (String base : Arrays.asList("/", "/tmp", "/player/.cache", "/player", "/runtime",
+                    "/dev/shm")) {
+                Path path = Paths.get(base);
+                assertTrue(Files.isDirectory(path), base);
+                assertFalse(Files.isWritable(path), base);
+            }
+            assertFalse(Files.exists(Paths.get("/app/.tmp")));
         }
 
         private static void verifyUnmappedRoots() throws Exception {

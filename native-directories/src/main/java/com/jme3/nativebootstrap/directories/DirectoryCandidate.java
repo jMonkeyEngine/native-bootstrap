@@ -20,7 +20,11 @@ public final class DirectoryCandidate implements Supplier<Path> {
     private final Path root;
     private final String prefix;
     private final OperatingSystem operatingSystem;
-    private final boolean createBase;
+    private final BaseMode baseMode;
+
+    enum BaseMode {
+        EXISTING, CREATE, PORTABLE
+    }
 
     /**
      * Uses a manually specified base with the configured application prefix and library namespace.
@@ -33,11 +37,11 @@ public final class DirectoryCandidate implements Supplier<Path> {
      *            platform used for permission checks
      */
     public DirectoryCandidate(Path base, String namespace, OperatingSystem operatingSystem) {
-        this(base, NativeDirectories.defaultHomePrefix(), namespace, operatingSystem, true);
+        this(base, NativeDirectories.defaultHomePrefix(), namespace, operatingSystem, BaseMode.CREATE);
     }
 
     DirectoryCandidate(Path base, String homePrefix, String namespace, OperatingSystem operatingSystem,
-            boolean createBase) {
+            BaseMode baseMode) {
         NativeDirectories.validateHomePrefix(homePrefix);
         NativeDirectories.validateNamespace(namespace);
         this.base = base.toAbsolutePath().normalize();
@@ -45,7 +49,7 @@ public final class DirectoryCandidate implements Supplier<Path> {
         this.root = this.base.resolve(hiddenPrefix).resolve(namespace);
         this.prefix = namespace + "-";
         this.operatingSystem = operatingSystem;
-        this.createBase = createBase;
+        this.baseMode = baseMode;
     }
 
     DirectoryCandidate(OperatingSystem operatingSystem) {
@@ -53,7 +57,7 @@ public final class DirectoryCandidate implements Supplier<Path> {
         this.root = null;
         this.prefix = null;
         this.operatingSystem = operatingSystem;
-        this.createBase = false;
+        this.baseMode = BaseMode.EXISTING;
     }
 
     /**
@@ -78,10 +82,11 @@ public final class DirectoryCandidate implements Supplier<Path> {
     }
 
     /**
-     * Creates a fresh extraction directory, or throws UncheckedIOException. Only explicit bases can be
-     * created. The natives.noAdditionalChecks system property disables external permission helpers when true;
-     * Java permission checks and directory creation remain active. The returned directory is scheduled for
-     * best-effort deletion at JVM exit; callers must arrange cleanup for any files they add.
+     * Creates a fresh extraction directory, or throws UncheckedIOException. Explicit bases and the portable
+     * .tmp directory can be created on demand. The natives.noAdditionalChecks system property disables
+     * external permission helpers when true; Java permission checks and directory creation remain active. The
+     * returned directory is scheduled for best-effort deletion at JVM exit; callers must arrange cleanup for
+     * any files they add.
      */
     @Override
     public Path get() {
@@ -92,7 +97,7 @@ public final class DirectoryCandidate implements Supplier<Path> {
             } catch (UnsupportedOperationException e) {
                 throw new IOException("Native extraction requires a file-backed path: " + root, e);
             }
-            Path directory = PrivateDirectory.create(base, root, prefix, operatingSystem, createBase,
+            Path directory = PrivateDirectory.create(base, root, prefix, operatingSystem, baseMode,
                     new PermissionCommands());
             directory.toFile().deleteOnExit();
             return directory;

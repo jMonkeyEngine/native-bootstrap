@@ -3,6 +3,7 @@
 package com.jme3.nativebootstrap.directories;
 
 import com.jme3.nativebootstrap.common.OperatingSystem;
+import com.jme3.nativebootstrap.directories.DirectoryCandidate.BaseMode;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,10 +52,10 @@ final class PrivateDirectory {
 
     static Path create(Path root, String prefix, OperatingSystem os, PermissionCommands commands)
             throws IOException {
-        return create(root, root, prefix, os, true, commands);
+        return create(root, root, prefix, os, BaseMode.CREATE, commands);
     }
 
-    static Path create(Path base, Path root, String prefix, OperatingSystem os, boolean createBase,
+    static Path create(Path base, Path root, String prefix, OperatingSystem os, BaseMode baseMode,
             PermissionCommands commands) throws IOException {
         if (Boolean.getBoolean("natives.noAdditionalChecks")) commands = null;
         switch (os) {
@@ -70,7 +71,7 @@ final class PrivateDirectory {
                 throw new IOException("Desktop native extraction is unsupported for " + os);
         }
         boolean windows = os == OperatingSystem.WINDOWS;
-        root = prepareRoot(base, root, createBase, windows);
+        root = prepareRoot(base, root, baseMode, windows);
         if (windows) return createWindows(root, prefix, commands);
         Path directory = Files.createTempDirectory(root, prefix,
                 PosixFilePermissions.asFileAttribute(PRIVATE));
@@ -110,13 +111,15 @@ final class PrivateDirectory {
         }
     }
 
-    private static Path prepareRoot(Path base, Path root, boolean createBase, boolean windows)
+    private static Path prepareRoot(Path base, Path root, BaseMode baseMode, boolean windows)
             throws IOException {
         FileAttribute<?>[] attributes = windows ? new FileAttribute<?>[0] : new FileAttribute<?>[] {
                 PosixFilePermissions.asFileAttribute(PRIVATE) };
+        // Resolve the launcher directory as the anchor, so .tmp itself undergoes the child checks.
+        Path anchor = baseMode == BaseMode.PORTABLE ? base.getParent() : base;
         if (!windows) {
-            Path existing = base;
-            if (createBase) {
+            Path existing = anchor;
+            if (baseMode == BaseMode.CREATE) {
                 while (existing != null && !Files.exists(existing)) existing = existing.getParent();
             }
             if (existing == null) throw new IOException("POSIX permissions are unavailable for " + base);
@@ -126,14 +129,25 @@ final class PrivateDirectory {
             if (permissions == null || !permissions.readAttributes().isDirectory())
                 throw new IOException("POSIX directory permissions are unavailable for " + existing);
         }
-        if (createBase && !Files.isDirectory(base)) Files.createDirectories(base, attributes);
-        Path directory = base.toRealPath();
-        if (!base.equals(root)) {
+        if (baseMode == BaseMode.CREATE && !Files.isDirectory(base))
+            Files.createDirectories(base, attributes);
+        Path directory = anchor.toRealPath();
+        Path hideOnCreation = windows && baseMode == BaseMode.PORTABLE ? directory.resolve(base.getFileName())
+                                                                       : null;
+        if (!anchor.equals(root)) {
             // Create one component at a time so a disappearing system base is never recreated.
-            for (Path component : base.relativize(root)) {
+            for (Path component : anchor.relativize(root)) {
                 directory = directory.resolve(component);
                 try {
                     Files.createDirectory(directory, attributes);
+                    if (directory.equals(hideOnCreation)) {
+                        try {
+                            Files.setAttribute(directory, "dos:hidden", true, LinkOption.NOFOLLOW_LINKS);
+                        } catch (IOException | UnsupportedOperationException
+                                | SecurityException unavailable) {
+                            LOG.log(Level.FINE, "Unable to hide portable extraction directory", unavailable);
+                        }
+                    }
                 } catch (FileAlreadyExistsException e) {
                     if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw e;
                 }

@@ -29,7 +29,7 @@ class NativeDirectoriesTest {
     @TempDir
     Path root;
     private final String[] directoryProperties = { "natives.tempDir", "natives.userHome", "natives.cacheDir",
-            "natives.namespace", "java.io.tmpdir", "user.home" };
+            "natives.namespace", "java.io.tmpdir", "user.home", "jpackage.app-path", "natives.executable" };
     private String[] previousProperties;
 
     @BeforeEach
@@ -37,7 +37,9 @@ class NativeDirectoriesTest {
         previousProperties = new String[directoryProperties.length];
         for (int i = 0; i < directoryProperties.length; i++) {
             previousProperties[i] = System.getProperty(directoryProperties[i]);
-            if (i < 4) System.clearProperty(directoryProperties[i]);
+            if (directoryProperties[i].startsWith("natives.")
+                    || directoryProperties[i].equals("jpackage.app-path"))
+                System.clearProperty(directoryProperties[i]);
         }
     }
 
@@ -85,6 +87,44 @@ class NativeDirectoriesTest {
         assertFalse(Files.exists(home));
         assertFalse(Files.exists(cache));
         assertFalse(Files.exists(preferred));
+    }
+
+    @Test
+    void portableLauncherIsLastAndOnlyCreatesItsBaseWhenUsed() throws IOException {
+        Path launcher = Files.createFile(root.resolve("portable launcher"));
+        Path portable = root.toRealPath().resolve(".tmp");
+        System.setProperty("jpackage.app-path", launcher.toString());
+        Path preferred = root.resolve("preferred");
+        List<DirectoryCandidate> candidates = NativeDirectories.candidates("custom", "test",
+                Arrays.asList(preferred), OperatingSystems::detect);
+        DirectoryCandidate last = candidates.get(candidates.size() - 1);
+        assertEquals(portable.resolve(".custom/test"), last.root());
+        candidates.get(0).get();
+        assertFalse(Files.exists(portable));
+        assertEquals(last.root(), last.get().getParent());
+        assertTrue(Files.isHidden(portable));
+        assertEquals(1, NativeDirectories
+                .fromRoots("test", Arrays.asList(preferred), OperatingSystems::detect).size());
+        assertEquals(1,
+                NativeDirectories
+                        .candidates("custom", "test", Arrays.asList(portable), OperatingSystems::detect)
+                        .stream().filter(c -> c.root().equals(last.root())).count());
+    }
+
+    @Test
+    void portableCandidateRejectsAnExistingFileOrSymlink() throws IOException {
+        System.setProperty("natives.executable", Files.createFile(root.resolve("launcher")).toString());
+        List<DirectoryCandidate> candidates = NativeDirectories.candidates("test", OperatingSystems::detect);
+        DirectoryCandidate last = candidates.get(candidates.size() - 1);
+        Path portable = Files.createFile(root.resolve(".tmp"));
+        assertThrows(UncheckedIOException.class, last::get);
+        if (Files.getFileAttributeView(root, PosixFileAttributeView.class) != null) {
+            Files.delete(portable);
+            Path target = Files.createDirectory(root.resolve("target"));
+            Files.createSymbolicLink(portable, target);
+            assertThrows(UncheckedIOException.class, last::get);
+            assertFalse(Files.exists(target.resolve(".jme3")));
+        }
     }
 
     @Test

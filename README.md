@@ -33,7 +33,6 @@ List<DirectoryCandidate> candidates = NativeDirectories.candidates(".my-app", "m
 Path directory = candidates.get(0).get();
 ```
 
-
 ## System properties overrides
 
 Can be used to override the default behavior
@@ -43,6 +42,7 @@ Can be used to override the default behavior
 | `natives.tempDir` | Temporary directory for native extraction |
 | `natives.userHome` | User home directory for native extraction |
 | `natives.cacheDir` | Cache directory for native extraction  |
+| `natives.executable` | Absolute path to the application launcher for the last-resort portable directory |
 | `natives.namespace` | Default application prefix under every extraction base (default `.jme3`) |
 | `natives.noAdditionalChecks` | Disables external permission helpers |
 | `natives.preferOsLibraries` | Tries `System.loadLibrary` before classpath extraction (default `false`) |
