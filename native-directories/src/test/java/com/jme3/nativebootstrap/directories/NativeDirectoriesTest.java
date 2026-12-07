@@ -102,7 +102,11 @@ class NativeDirectoriesTest {
         candidates.get(0).get();
         assertFalse(Files.exists(portable));
         assertEquals(last.root(), last.get().getParent());
-        assertTrue(Files.isHidden(portable));
+        // On Windows, Files.isHidden ignores the DOS hidden attribute on directories in Java 8 and 11.
+        OperatingSystem os = OperatingSystems.detect();
+        boolean hidden = os == OperatingSystem.WINDOWS ? (Boolean) Files.getAttribute(portable, "dos:hidden")
+                                                       : Files.isHidden(portable);
+        assertTrue(hidden, portable.toString());
         assertEquals(1, NativeDirectories
                 .fromRoots("test", Arrays.asList(preferred), OperatingSystems::detect).size());
         assertEquals(1,
